@@ -183,6 +183,7 @@ const visitTimes = (cfg) => {
 
 // Shopping aisles. The first match wins, so tins and frozen things come before what's in them.
 const AISLE_ITEM = "(aisle choices)";
+const DISH_ITEM = "(dish list)"; // every dish you've used, ones you've removed, and renames
 const AISLES = ["Fruit and veg", "Bakery", "Meat and fish", "Dairy and eggs", "Cupboard", "Frozen", "Drinks", "Other"];
 const words = (list) => new RegExp(`\\b(?:${list})(?:e?s)?\\b`, "i");
 const AISLE_RULES = [
@@ -613,6 +614,15 @@ select:focus-visible, summary:focus-visible { outline:3px solid #a03c12; outline
 .item-row .row input { margin:0; }
 .item-row .row select { flex:1; }
 .why { display:block; }
+.kinds { display:flex; gap:8px; margin-bottom:12px; }
+.kinds button { flex:1; }
+.kinds [aria-pressed=true] { background:#1f5c4a; color:#fff; }
+.adddish { display:flex; gap:8px; }
+.field { display:block; font-size:14px; color:#4d5c56; margin-bottom:8px; }
+.field textarea { display:block; width:100%; font:inherit; font-size:16px; padding:10px; margin-top:4px; border:1px solid #87958f; border-radius:8px; background:#fff; color:#1d2a26; resize:vertical; }
+.field .pair { margin:4px 0 0; }
+.item-row b { font-weight:500; overflow-wrap:anywhere; }
+.count .wide { width:auto; padding:0 14px; font-size:16px; }
 .shop h4 { margin:14px 0 4px; font-size:16px; font-weight:500; }
 .got label { text-decoration:line-through; color:#5b6964; }
 .dish { background:#fff; border-radius:10px; padding:4px 12px; margin-bottom:8px; }
@@ -697,13 +707,14 @@ class MealEditor extends HTMLElement {
     try {
       const now = midnight(new Date());
       const past = await this._fetch(addDays(now, -84), addDays(now, 28));
-      for (const [k, evs] of Object.entries(past)) if (!(k in this._saved)) this._history[k] = this._glance(evs[0]);
+      for (const [k, evs] of Object.entries(past)) if (!(k in this._saved)) this._history[k] = this._glance(readMeal(evs[0]));
+      if (this._cfg.ingredients) await this._readBook();
       this._drawIdeas();
       if (!this._busy && this._ready) this._status(this._lastMsg, this._lastErr);
     } catch (e) { /* suggestions are optional */ }
   }
 
-  _glance(ev) { const m = readMeal(ev); return { title: m.title, out: m.out }; }
+  _glance(m) { return { title: m.title.trim(), out: m.out, fields: m.fields.filter((f) => f[1].trim()) }; }
 
   // dish -> sorted list of the days it's on, using unsaved changes too
   _when() {
@@ -711,14 +722,14 @@ class MealEditor extends HTMLElement {
     for (const [k, m] of Object.entries(this._edits)) all[k] = m;
     const out = new Map();
     for (const k of Object.keys(all).sort()) {
-      const t = all[k].title.trim().toLowerCase();
+      const t = this._proper("Main", all[k].title).toLowerCase();
       if (t && !all[k].out) (out.get(t) || out.set(t, []).get(t)).push(k);
     }
     return out;
   }
 
   _lastHad(key, meal, when) {
-    const t = meal.title.trim().toLowerCase();
+    const t = this._proper("Main", meal.title).toLowerCase();
     if (!t || meal.out) return "";
     const days = (k) => Math.round((this._day(key) - this._day(k)) / DAY);
     const list = when.get(t) || [];
@@ -734,20 +745,192 @@ class MealEditor extends HTMLElement {
     return out.join(" ");
   }
 
-  _drawIdeas() {
-    const el = this.shadowRoot.querySelector("#ideas");
-    if (!el) return;
-    const today = ymd(new Date());
-    const seen = new Map();
-    for (const [k, h] of Object.entries(this._history).sort()) {
-      if (!h.title.trim() || h.out) continue;
-      const t = h.title.trim(), had = seen.get(t.toLowerCase()) || { t, last: "" };
-      if (k.slice(0, 10) <= today) had.last = k;
-      seen.set(t.toLowerCase(), had);
+  /* ----- Dishes: what gets suggested for mains, puddings and extras. ----- */
+  _kinds() { return ["Main", ...new Set(this._fields.flat())]; }
+  // The current name of a dish that has been renamed.
+  _proper(kind, name) { return this._known?.alias.get(`${kind.toLowerCase()}|${name.trim().toLowerCase()}`) || name.trim(); }
+
+  _catalog(kind) {
+    const k = kind.toLowerCase(), out = new Map(), today = `${ymd(new Date())}|9`;
+    const put = (name) => { const key = name.toLowerCase(); if (!out.has(key)) out.set(key, { key, name, last: "", times: 0 }); return out.get(key); };
+    for (const name of this._known?.list.get(k)?.values() || []) put(name);
+    for (const [when, h] of Object.entries(this._history).sort()) {
+      if (h.out) continue;
+      const names = k === "main" ? [h.title] : h.fields.filter((f) => f[0].toLowerCase() === k).map((f) => f[1]);
+      for (const n of names.map((x) => this._proper(kind, x)).filter(Boolean)) {
+        const d = put(n);
+        if (when <= today) { d.last = when; d.times++; }
+      }
     }
-    const ago = (k) => { const n = Math.round((midnight(new Date()) - this._day(k)) / DAY); return n ? `${n} day${n > 1 ? "s" : ""} ago` : "today"; };
-    el.innerHTML = [...seen.values()].sort((a, b) => a.t.localeCompare(b.t))
-      .map((x) => `<option value="${esc(x.t)}">${x.last ? `Last had ${ago(x.last)}` : ""}</option>`).join("");
+    return [...out.values()].map((d) => ({ ...d, hidden: !!this._known?.hidden.has(`${k}|${d.key}`) })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  _ago(k) { const n = Math.round((midnight(new Date()) - this._day(k)) / DAY); return n ? `${n} day${n > 1 ? "s" : ""} ago` : "today"; }
+
+  _drawIdeas() {
+    this._kinds().forEach((kind, i) => {
+      const el = this.shadowRoot.querySelector(`#ideas-${i}`);
+      if (el) el.innerHTML = this._catalog(kind).filter((d) => !d.hidden).map((d) => `<option value="${esc(d.name)}">${d.last ? `Last had ${this._ago(d.last)}` : ""}</option>`).join("");
+    });
+  }
+
+  _readKnown() {
+    const known = { list: new Map(), hidden: new Set(), alias: new Map() };
+    for (const l of (this._book[DISH_ITEM]?.description || "").split("\n")) {
+      const x = /^([+\->]) ([^:]+): (.+)$/.exec(l.trim());
+      if (!x) continue;
+      const k = x[2].toLowerCase();
+      if (x[1] === "+") { if (!known.list.has(k)) known.list.set(k, new Map()); known.list.get(k).set(x[3].toLowerCase(), x[3]); }
+      if (x[1] === "-") known.hidden.add(`${k}|${x[3].toLowerCase()}`);
+      const to = x[3].split(" => ");
+      if (x[1] === ">" && to.length === 2) known.alias.set(`${k}|${to[0].toLowerCase()}`, to[1]);
+    }
+    this._known = known;
+  }
+
+  // Reads the list fresh, makes one change, and saves it only if something changed.
+  async _changeKnown(change) {
+    await this._readBook();
+    change?.(this._known);
+    // Remember everything used lately, so it's still listed after it drops out of the last 12 weeks.
+    for (const kind of this._kinds()) {
+      const k = kind.toLowerCase();
+      if (!this._known.list.has(k)) this._known.list.set(k, new Map());
+      for (const d of this._catalog(kind)) if (!this._known.list.get(k).has(d.key)) this._known.list.get(k).set(d.key, d.name);
+    }
+    const { list, hidden, alias } = this._known;
+    const cut = (x) => { const i = x.indexOf("|"); return `${x.slice(0, i)}: ${x.slice(i + 1)}`; };
+    const text = [...[...list].flatMap(([k, m]) => [...m.values()].map((n) => `+ ${k}: ${n}`)), ...[...hidden].map((x) => `- ${cut(x)}`), ...[...alias].map(([x, to]) => `> ${cut(x)} => ${to}`)].join("\n");
+    if (text !== (this._book[DISH_ITEM]?.description || "").trim()) await this._saveBook(DISH_ITEM, text);
+  }
+
+  async _do_dishes() {
+    await this._saving;
+    try { await this._changeKnown(); } catch (e) { this._status("Couldn't read the dish list. Try again.", true); return; }
+    this._kind = this._kind || "Main";
+    this._openDish = null;
+    const root = this._page(`<div class="shop"><div class="bar"><button data-act="render">Back</button><h2>Dishes</h2></div>
+      <div class="kinds" role="group" aria-label="Type of dish"></div>
+      <form class="adddish"><input name="find" type="search" maxlength="80" autocomplete="off"><button class="main-btn">Add</button></form>
+      <div class="msg" role="status"></div><div class="dishes"></div>
+      <p class="hint">Removing a dish only stops it being suggested. Meals already planned stay as they are.</p></div>`);
+    root.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); this._addDish(e.target.elements.find); });
+    root.querySelector("[name=find]").addEventListener("input", () => this._drawDishes());
+    root.addEventListener("change", (e) => {
+      if (e.target.localName !== "textarea") return;
+      const key = e.target.closest(".item-row").dataset.key, text = e.target.value;
+      this._dishJob(async () => {
+        const d = this._catalog(this._kind).find((x) => x.key === key);
+        await this._saveBook(d.name, text.split("\n").map((x) => x.trim()).filter(Boolean).join("\n"));
+        return `Saved ingredients for ${d.name}.`;
+      }, false);
+    });
+    root.addEventListener("toggle", (e) => { const row = e.target.closest?.(".item-row"); if (row && e.target.open) this._openDish = row.dataset.key; }, true);
+    this._drawDishes();
+  }
+
+  _drawDishes() {
+    const box = this.shadowRoot.querySelector(".dishes");
+    if (!box) return;
+    const kind = this._kind, find = this.shadowRoot.querySelector("[name=find]");
+    this.shadowRoot.querySelector(".kinds").innerHTML = this._kinds().map((k) => `<button data-act="kind" data-kind="${esc(k)}" aria-pressed="${k === kind}">${esc(k)}</button>`).join("");
+    find.placeholder = `Find or add: ${kind.toLowerCase()}`;
+    find.setAttribute("aria-label", find.placeholder);
+    const q = find.value.trim().toLowerCase();
+    const all = this._catalog(kind).filter((d) => !q || d.key.includes(q));
+    const shown = all.filter((d) => !d.hidden), hidden = all.filter((d) => d.hidden);
+    box.innerHTML = `<h4>Suggested (${shown.length})</h4>${shown.map((d) => {
+      const n = this._lines(d.key).length;
+      const about = [d.last ? `Last had ${this._ago(d.last)}` : "Not had in the last 12 weeks", d.times > 1 ? `${d.times} times` : "", n ? `${n} ingredient${n > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
+      return `<div class="item-row" data-key="${esc(d.key)}"><b>${esc(d.name)}</b><div class="hint">${about}</div>
+        <details${this._openDish === d.key ? " open" : ""}><summary>Edit</summary>
+          <label class="field">Name<div class="pair"><input data-name maxlength="80" value="${esc(d.name)}"><button data-act="rename">Rename</button></div></label>
+          <label class="field">Ingredients, one per line<textarea rows="4">${esc(this._lines(d.key).join("\n"))}</textarea></label>
+          <button data-act="hide">Remove from suggestions</button></details></div>`;
+    }).join("") || `<p>${q ? "Nothing matches. Tap Add to add it." : "Nothing here yet."}</p>`}
+    ${hidden.length ? `<h4>Removed (${hidden.length})</h4>${hidden.map((d) => `<div class="item-row count" data-key="${esc(d.key)}"><div>${esc(d.name)}</div><button class="wide" data-act="unhide">Put back</button></div>`).join("")}` : ""}`;
+  }
+
+  _dishJob(job, redraw = true) {
+    return this._queue(async () => {
+      try { const said = await job(); if (redraw) this._drawDishes(); this._shopSay(said); } catch (e) { this._shopSay(`That didn't save (${e?.message || "connection problem"}). Try again.`, true); }
+    });
+  }
+
+  _do_kind(b) { this._kind = b.dataset.kind; this._openDish = null; this.shadowRoot.querySelector("[name=find]").value = ""; this._shopSay(""); this._drawDishes(); }
+
+  _do_hide(b) { this._setHidden(b, true); }
+  _do_unhide(b) { this._setHidden(b, false); }
+  _setHidden(b, hide) {
+    const key = b.closest(".item-row").dataset.key, kind = this._kind;
+    const name = this._catalog(kind).find((d) => d.key === key).name;
+    b.disabled = true;
+    this._dishJob(async () => {
+      await this._changeKnown((k) => k.hidden[hide ? "add" : "delete"](`${kind.toLowerCase()}|${key}`));
+      return hide ? `${name} won't be suggested any more.` : `${name} is back.`;
+    });
+  }
+
+  _addDish(input) {
+    const name = input.value.trim().replace(/\s+/g, " "), kind = this._kind, k = kind.toLowerCase(), key = name.toLowerCase();
+    if (!name) return;
+    if (name.includes(" => ")) { this._shopSay("Please leave out the => sign.", true); return; }
+    const had = this._catalog(kind).find((d) => d.key === key);
+    if (had && !had.hidden) { this._shopSay(`${had.name} is already there.`); return; }
+    this._dishJob(async () => {
+      await this._changeKnown((x) => {
+        if (!x.list.has(k)) x.list.set(k, new Map());
+        x.list.get(k).set(key, name); x.hidden.delete(`${k}|${key}`); x.alias.delete(`${k}|${key}`);
+      });
+      input.value = ""; this._openDish = key;
+      return `Added ${name}.`;
+    });
+  }
+
+  _do_rename(b) {
+    const row = b.closest(".item-row"), old = row.dataset.key, kind = this._kind, k = kind.toLowerCase();
+    const name = row.querySelector("[data-name]").value.trim().replace(/\s+/g, " "), key = name.toLowerCase();
+    const was = this._catalog(kind).find((d) => d.key === old).name;
+    if (!name || name === was) { this._shopSay(name ? "Type the new name first." : "It needs a name.", true); return; }
+    if (name.includes(" => ")) { this._shopSay("Please leave out the => sign.", true); return; }
+    const merged = key !== old && this._catalog(kind).some((d) => d.key === key);
+    b.disabled = true;
+    this._dishJob(async () => {
+      await this._changeKnown((x) => {
+        for (const [from, to] of x.alias) if (from.startsWith(`${k}|`) && to.toLowerCase() === old) x.alias.set(from, name);
+        x.alias.delete(`${k}|${key}`);
+        x.alias.set(`${k}|${old}`, name);
+        x.list.get(k)?.delete(old);
+        if (!x.list.has(k)) x.list.set(k, new Map());
+        x.list.get(k).set(key, name);
+        x.hidden.delete(`${k}|${old}`); x.hidden.delete(`${k}|${key}`);
+      });
+      // Its ingredients follow, unless the new name has its own.
+      const item = this._book[old];
+      if (item && (key === old || !this._book[key])) {
+        await this._hass.callService("todo", "update_item", { entity_id: this._cfg.ingredients, item: item.uid, rename: name });
+        await this._readBook();
+      }
+      this._openDish = key;
+      const n = await this._renamePlanned(kind, old, name);
+      return `${merged ? `Merged ${was} into ${name}` : `Renamed to ${name}`}.${n ? ` ${n} planned meal${n > 1 ? "s" : ""} will change too: go Back and tap Save.` : ""}`;
+    });
+  }
+
+  // Meals still to come get the new name as unsaved changes, so they can be checked, logged and undone.
+  async _renamePlanned(kind, old, name) {
+    const today = midnight(new Date()), found = await this._fetch(today, addDays(today, 60));
+    let n = 0;
+    for (const key of new Set([...Object.keys(found), ...Object.keys(this._edits)])) {
+      if (key < ymd(today)) continue;
+      if (found[key]) this._saved[key] = found[key];
+      const m = this._current(key), hit = (v) => v.trim().toLowerCase() === old;
+      if (m.out) continue;
+      const next = kind === "Main" ? { ...m, title: hit(m.title) ? name : m.title }
+        : { ...m, fields: m.fields.map((f) => (f[0].toLowerCase() === kind.toLowerCase() && hit(f[1]) ? [f[0], name] : f)) };
+      if (JSON.stringify(next) !== JSON.stringify(m)) { this._setEdit(key, next); if (this._edits[key]) n++; }
+    }
+    return n;
   }
 
   async _load(message) {
@@ -758,7 +941,7 @@ class MealEditor extends HTMLElement {
       if (week !== this._monday) return; // moved on to another week meanwhile
       for (const k of this._keys(week)) {
         delete this._saved[k]; delete this._history[k];
-        if (got[k]) { this._saved[k] = got[k]; this._history[k] = this._glance(got[k][0]); }
+        if (got[k]) { this._saved[k] = got[k]; this._history[k] = this._glance(readMeal(got[k][0])); }
       }
       this._ready = true;
       this._render(message);
@@ -807,9 +990,9 @@ class MealEditor extends HTMLElement {
       : moving ? `<button class="put" data-act="put" aria-label="${has ? "Swap with" : "Move to"} ${esc(name)}">${has ? "Swap here" : "Put here"}</button>`
         : `${has ? `<button data-act="move" aria-label="Move ${esc(name)}">Move</button><button data-act="clear" aria-label="Clear ${esc(name)}">Clear</button>` : ""}`;
     return `<div class="top"><b>${esc(label)}</b><span>${move}</span></div>
-      ${row("Main", `<input class="main" data-f="title" list="ideas" aria-label="${esc(name)} main" placeholder="${m.out ? esc(this._outTitle(key)) : ""}" value="${esc(m.title)}">`)}
+      ${row("Main", `<input class="main" data-f="title" list="ideas-0" aria-label="${esc(name)} main" placeholder="${m.out ? esc(this._outTitle(key)) : ""}" value="${esc(m.title)}">`)}
       <div class="hint had">${esc(this._lastHad(key, m, when))}</div>
-      ${this._fieldNames(key, m).map((f) => row(f, `<input data-field="${esc(f)}" aria-label="${esc(name)} ${esc(f)}" value="${esc(this._value(m, f))}">`)).join("")}
+      ${this._fieldNames(key, m).map((f) => row(f, `<input data-field="${esc(f)}" list="ideas-${this._kinds().findIndex((k) => k.toLowerCase() === f.toLowerCase())}" aria-label="${esc(name)} ${esc(f)}" value="${esc(this._value(m, f))}">`)).join("")}
       <details${open ? " open" : ""}><summary>${summary ? `<b>${esc(summary[0].toUpperCase() + summary.slice(1))}</b>` : "Carer notes, who's cooking, eating out"}</summary>
         <label class="check"><input type="checkbox" data-f="out"${m.out ? " checked" : ""}>Not eating at home</label>
         <div class="pair"><select data-f="how" aria-label="${esc(name)} cooking or bringing">${["Cooking", "Bringing"].map((h) => `<option${m.how === h ? " selected" : ""}>${h}</option>`).join("")}</select>
@@ -861,9 +1044,9 @@ class MealEditor extends HTMLElement {
       days += `<div class="day${d < today ? " past" : ""}"><h3>${d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric" })}${+d === +today ? ", today" : ""}</h3>${meals}</div>`;
     }
     const people = [...new Set([...Object.values(this._saved).map((e) => readMeal(e[0]).who), ...Object.values(this._edits).map((m) => m.who)].map((x) => x.trim()).filter(Boolean))];
-    const root = this._page(`<datalist id="ideas"></datalist><datalist id="people">${people.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist>
+    const root = this._page(`${this._kinds().map((_, i) => `<datalist id="ideas-${i}"></datalist>`).join("")}<datalist id="people">${people.map((p) => `<option value="${esc(p)}"></option>`).join("")}</datalist>
       <div class="bar"><button data-act="prev" aria-label="Previous week">‹</button><h2>${f(from)} to ${f(to)}</h2><button data-act="next" aria-label="Next week">›</button></div>
-      <div class="tools">${this._cfg.ingredients && this._cfg.shopping ? `<button data-act="shop">Shopping</button>` : ""}${this._cfg.stock ? `<button data-act="stock">Stock</button>` : ""}<button data-act="print">Print week</button><button data-act="screen">Screen</button>${this._cfg.log ? `<button data-act="log">Changes</button>` : ""}</div>
+      <div class="tools">${this._cfg.ingredients && this._cfg.shopping ? `<button data-act="shop">Shopping</button>` : ""}${this._cfg.stock ? `<button data-act="stock">Stock</button>` : ""}${this._cfg.ingredients ? `<button data-act="dishes">Dishes</button>` : ""}<button data-act="print">Print week</button><button data-act="screen">Screen</button>${this._cfg.log ? `<button data-act="log">Changes</button>` : ""}</div>
       <div class="days">${days}</div>
       <div class="foot"><div class="msg" role="status"></div>
         ${this._ready ? `<button data-act="copy">Copy last week</button>` : `<button data-act="reload">Reload</button>`}
@@ -988,6 +1171,7 @@ class MealEditor extends HTMLElement {
     this._book = {}; this._choices = {};
     if (!this._cfg.ingredients) return;
     for (const it of await this._todo(this._cfg.ingredients)) this._book[it.summary.trim().toLowerCase()] = it;
+    this._readKnown();
     this._choices = {};
     for (const l of (this._book[AISLE_ITEM]?.description || "").split("\n")) {
       const i = l.lastIndexOf(" = ");
@@ -1021,7 +1205,10 @@ class MealEditor extends HTMLElement {
     this._renderShop();
   }
 
-  _lines(key) { return (this._book[key]?.description || "").split("\n").map((x) => x.trim()).filter(Boolean); }
+  _lines(key) {
+    if (!this._book?.[key]) for (const kind of this._kinds()) { const to = this._proper(kind, key).toLowerCase(); if (this._book?.[to]) { key = to; break; } }
+    return (this._book?.[key]?.description || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  }
 
   _basket() {
     const plan = this._cfg.stock ? this._simulate(addDays(this._monday, 7)) : null;
@@ -1459,7 +1646,7 @@ class MealEditor extends HTMLElement {
         this._edits[k] = back; mine.push(k);
         await this._saveOne(k);
         delete this._edits[k]; delete this._saved[k];
-        this._history[k] = { title: back.title.trim(), out: back.out };
+        this._history[k] = this._glance(back);
         if (blankMeal(back)) delete this._history[k];
         done.push(entry);
       }
@@ -1574,12 +1761,13 @@ class MealEditor extends HTMLElement {
       try {
         await this._saveOne(key);
         const m = this._edits[key];
-        this._history[key] = { title: m.title.trim(), out: m.out };
+        this._history[key] = this._glance(m);
         if (blankMeal(m)) delete this._history[key];
         delete this._edits[key]; delete this._saved[key]; delete this._links?.[key]; done.push(line);
       } catch (e) { failed++; why = e?.message || "connection problem"; }
     }
     const logged = await this._logChanges(done);
+    if (this._cfg.ingredients && done.length) { try { await this._changeKnown(); } catch (e) { /* picked up next time */ } }
     this._busy = false;
     if (failed) {
       await this._load();

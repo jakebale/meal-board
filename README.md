@@ -50,6 +50,10 @@ messages: calendar.messages
 1. Add two Local to-do lists, for example Meal ingredients and Shopping.
 2. Choose them in the Meal Editor card's edit form. A Shopping list button appears.
 
+## Dishes
+
+Once an ingredients list is chosen, the Meal Editor has a Dishes button. It lists every main, pudding and extra, so you can rename them, save ingredients, or stop them being suggested. Two items in the ingredients list, `(dish list)` and `(aisle choices)`, hold this. Don't delete them.
+
 ## Stock
 
 Add a Local to-do list, for example Meal stock, and choose it in the Meal Editor card's edit form. Counts go down with planned meals, using the ingredients saved for each dish. The shopping list leaves out what you already have.

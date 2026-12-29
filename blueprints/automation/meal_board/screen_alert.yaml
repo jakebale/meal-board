@@ -1,0 +1,116 @@
+blueprint:
+  name: "Meal Board: screen alert"
+  description: Tells your phone when the meal screen stops checking in, when it comes back, and when its battery is low.
+  domain: automation
+  input:
+    last_seen:
+      name: Last seen helper
+      description: The date and time helper chosen in the Meal Board card.
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    battery:
+      name: Battery helper
+      description: Optional. The number helper chosen in the Meal Board card.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+    phone:
+      name: Phone to alert
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    minutes:
+      name: Alert after
+      default: 30
+      selector:
+        number:
+          min: 10
+          max: 240
+          step: 5
+          unit_of_measurement: minutes
+    from:
+      name: Only alert from
+      description: Set this to a little after the screen turns on in the morning. A sleeping tablet doesn't check in.
+      default: "08:30:00"
+      selector:
+        time:
+    until:
+      name: Only alert until
+      default: "21:00:00"
+      selector:
+        time:
+    low_battery:
+      name: Battery alert below
+      default: 40
+      selector:
+        number:
+          min: 5
+          max: 80
+          step: 5
+          unit_of_measurement: "%"
+mode: parallel
+max: 5
+trigger_variables:
+  seen: !input last_seen
+  power: !input battery
+  limit: !input minutes
+  start: !input from
+  stop: !input until
+  low: !input low_battery
+triggers:
+  - id: offline
+    trigger: template
+    value_template: >-
+      {{ today_at(start) <= now() < today_at(stop)
+         and now().timestamp() - (state_attr(seen, 'timestamp') | float(0)) > limit * 60 }}
+  - id: battery
+    trigger: template
+    value_template: >-
+      {{ power != '' and 0 < (states(power) | float(0)) < low }}
+actions:
+  - variables:
+      seen: !input last_seen
+      power: !input battery
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: offline
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input phone
+            title: Meal screen is offline
+            message: >-
+              Last seen {{ state_attr(seen, 'timestamp') | timestamp_custom('%A at %H:%M') }}.
+              Check its power and internet.
+            data:
+              tag: meal-screen
+          - wait_for_trigger:
+              - trigger: state
+                entity_id: !input last_seen
+            timeout:
+              hours: 72
+            continue_on_timeout: false
+          - domain: mobile_app
+            type: notify
+            device_id: !input phone
+            title: Meal screen is back
+            message: "It's checking in again."
+            data:
+              tag: meal-screen
+      - conditions:
+          - condition: trigger
+            id: battery
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input phone
+            title: Meal screen battery is low
+            message: "It's at {{ states(power) | int(0) }}%. The charger may have come unplugged."
+            data:
+              tag: meal-screen-battery

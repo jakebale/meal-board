@@ -1,0 +1,99 @@
+blueprint:
+  name: "Meal Board: empty meals reminder"
+  description: Once a week, tells your phone which meals in the next 7 days are still empty. Says nothing if they are all planned.
+  domain: automation
+  input:
+    meals:
+      name: Meals calendar
+      selector:
+        entity:
+          filter:
+            - domain: calendar
+    phone:
+      name: Phone to remind
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    day:
+      name: Day
+      default: sun
+      selector:
+        select:
+          mode: dropdown
+          options:
+            - { value: mon, label: Monday }
+            - { value: tue, label: Tuesday }
+            - { value: wed, label: Wednesday }
+            - { value: thu, label: Thursday }
+            - { value: fri, label: Friday }
+            - { value: sat, label: Saturday }
+            - { value: sun, label: Sunday }
+    time:
+      name: Time
+      default: "17:50:00"
+      selector:
+        time:
+    first:
+      name: First meal
+      description: Meals starting before 3 pm.
+      default: Lunch
+      selector:
+        text:
+    second:
+      name: Second meal
+      description: Meals starting from 3 pm, or all day.
+      default: Tea
+      selector:
+        text:
+    link:
+      name: Page to open
+      description: "Optional. The address of your meal editor within Home Assistant, such as /my-dashboard/meals"
+      default: ""
+      selector:
+        text:
+mode: single
+triggers:
+  - trigger: time
+    at: !input time
+conditions:
+  - condition: time
+    weekday:
+      - !input day
+actions:
+  - action: calendar.get_events
+    target:
+      entity_id: !input meals
+    data:
+      start_date_time: "{{ (today_at('00:00') + timedelta(days=1)).isoformat() }}"
+      end_date_time: "{{ (today_at('00:00') + timedelta(days=8)).isoformat() }}"
+    response_variable: found
+  - variables:
+      calendar: !input meals
+      first: !input first
+      second: !input second
+      link: !input link
+      gaps: >-
+        {% set ns = namespace(have=[], gaps=[]) %}
+        {% for e in found[calendar].events %}
+          {% set late = 'T' not in e.start or as_local(as_datetime(e.start)).hour >= 15 %}
+          {% set ns.have = ns.have + [e.start[:10] ~ ('b' if late else 'a')] %}
+        {% endfor %}
+        {% for i in range(1, 8) %}
+          {% set d = today_at('12:00') + timedelta(days=i) %}
+          {% set day = d.strftime('%Y-%m-%d') %}
+          {% if day ~ 'a' not in ns.have %}{% set ns.gaps = ns.gaps + [d.strftime('%a') ~ ' ' ~ first | lower] %}{% endif %}
+          {% if day ~ 'b' not in ns.have %}{% set ns.gaps = ns.gaps + [d.strftime('%a') ~ ' ' ~ second | lower] %}{% endif %}
+        {% endfor %}
+        {{ ns.gaps }}
+  - condition: template
+    value_template: "{{ gaps | count > 0 }}"
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "{{ gaps | count }} meal{{ 's' if gaps | count > 1 }} still to plan"
+    message: "{{ gaps | join(', ') }}"
+    data:
+      tag: meal-gaps
+      url: "{{ link }}"
+      clickAction: "{{ link }}"

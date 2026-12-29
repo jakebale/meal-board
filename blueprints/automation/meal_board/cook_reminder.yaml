@@ -1,0 +1,64 @@
+blueprint:
+  name: "Meal Board: cooking or bringing reminder"
+  description: The day before, tells someone's phone which meals they are cooking or bringing. Make one automation for each person.
+  domain: automation
+  input:
+    meals:
+      name: Meals calendar
+      selector:
+        entity:
+          filter:
+            - domain: calendar
+    person:
+      name: Name
+      description: Exactly as you type it in the meal editor, for example Sam.
+      selector:
+        text:
+    phone:
+      name: Their phone
+      description: Their phone needs the Home Assistant app, signed in to your Home Assistant.
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    time:
+      name: Time, the day before
+      default: "17:40:00"
+      selector:
+        time:
+mode: single
+triggers:
+  - trigger: time
+    at: !input time
+actions:
+  - action: calendar.get_events
+    target:
+      entity_id: !input meals
+    data:
+      start_date_time: "{{ (today_at('00:00') + timedelta(days=1)).isoformat() }}"
+      end_date_time: "{{ (today_at('00:00') + timedelta(days=2)).isoformat() }}"
+    response_variable: found
+  - variables:
+      calendar: !input meals
+      person: !input person
+      jobs: >-
+        {% set ns = namespace(jobs=[]) %}
+        {% for e in found[calendar].events %}
+          {% for line in (e.description | default('', true)).split('\n') %}
+            {% set bits = line.split(':', 1) %}
+            {% if bits | count == 2 and bits[0] | trim | lower in ['cooking', 'bringing'] and bits[1] | trim | lower == person | trim | lower %}
+              {% set at = '' if 'T' not in e.start else ' at ' ~ as_local(as_datetime(e.start)).strftime('%H:%M') %}
+              {% set ns.jobs = ns.jobs + [bits[0] | trim | lower ~ ' ' ~ e.summary ~ at] %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+        {{ ns.jobs }}
+  - condition: template
+    value_template: "{{ jobs | count > 0 }}"
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: Meals tomorrow
+    message: "You're {{ jobs | join(', and ') }}."
+    data:
+      tag: meal-cook

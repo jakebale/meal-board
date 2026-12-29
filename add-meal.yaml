@@ -1,0 +1,42 @@
+alias: Add a meal
+icon: mdi:silverware-fork-knife
+mode: queued
+fields:
+  date:
+    name: Date
+    required: true
+    selector:
+      date:
+  meal:
+    name: Meal
+    required: true
+    selector:
+      select:
+        options:
+          - Lunch
+          - Tea
+  main:
+    name: Main
+    required: true
+    selector:
+      text:
+  extras:
+    name: Extras
+    description: For example fruit
+    selector:
+      text:
+  pudding:
+    name: Pudding
+    selector:
+      text:
+sequence:
+  - action: calendar.create_event
+    target:
+      entity_id: calendar.meals
+    data:
+      summary: "{{ main }}"
+      description: |-
+        {% if extras | default('') %}Extras: {{ extras }}{% endif %}
+        {% if pudding | default('') %}Pudding: {{ pudding }}{% endif %}
+      start_date_time: "{{ date }} {{ '12:00:00' if meal == 'Lunch' else '18:00:00' }}"
+      end_date_time: "{{ date }} {{ '13:00:00' if meal == 'Lunch' else '19:00:00' }}"

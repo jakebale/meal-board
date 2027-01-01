@@ -45,6 +45,10 @@ messages: calendar.messages
 
 `add-meal.yaml` is an optional script that adds one meal from a form.
 
+## Weather and evenings
+
+In the Meal Board card's edit form you can choose a weather entity, for the place where the screen is. Under Theme, font and size, Evening colours can dim with the sunset or at set times.
+
 ## Shopping list
 
 1. Add two Local to-do lists, for example Meal ingredients and Shopping.
@@ -85,6 +89,10 @@ Import these under Settings > Automations & scenes > Blueprints, using each file
 
 The screen alert needs a Date and time helper, chosen in the Meal Board card under Offline alert. The tablet must use its own login that isn't an administrator.
 
+## Moving from a manual copy
+
+If you added `meal-board.js` by hand before, delete its `/local/meal-board.js` entry under Settings > Dashboards > Resources, then delete the file from `www`. If both are listed, the old copy can load first. The version in use is shown at the bottom of the Meal Editor.
+
 ## Releasing an update
 
 1. Replace `dist/meal-board.js`.
@@ -92,6 +100,9 @@ The screen alert needs a Date and time helper, chosen in the Meal Board card und
 
 Home Assistant then offers the update under Settings > Updates.
 
-## Font
+## Fonts
 
-The "Easy read" font is Atkinson Hyperlegible, Copyright 2020 Braille Institute of America, Inc., under the SIL Open Font License 1.1 (see `OFL.txt`).
+Both are included in the file, under the SIL Open Font License 1.1 (see `OFL.txt`):
+
+- Standard: Lexend, Copyright 2018 The Lexend Project Authors.
+- Easy read: Atkinson Hyperlegible, Copyright 2020 Braille Institute of America, Inc.
